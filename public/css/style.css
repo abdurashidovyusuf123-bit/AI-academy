@@ -221,10 +221,11 @@
     border: 1px solid var(--line);
     border-radius: 18px;
     overflow:hidden;
-    display:flex; flex-direction:column;
+    display:flex; flex-direction:row; position:relative;
     min-height: 720px;
     box-shadow: 0 30px 80px -20px rgba(0,0,0,0.6);
   }
+  .chat-main{ flex:1; min-width:0; display:flex; flex-direction:column; }
   .chat-head{
     display:flex; align-items:center; gap:10px;
     padding: 16px 20px;
@@ -615,3 +616,60 @@
 .admin-bar-row{ display:flex; align-items:center; gap:8px; font-size:12.5px; margin-bottom:6px; }
 .admin-bar-track{ flex:1; height:8px; background:var(--surface-2); border-radius:4px; overflow:hidden; }
 .admin-bar-fill{ height:100%; background:var(--accent); }
+
+
+/* ===== Suhbatlar paneli (chap tomonda, ChatGPT/Messenger uslubida) ===== */
+.chat-sidebar{
+  width: 270px; flex-shrink: 0; display: none; flex-direction: column; gap: 10px;
+  padding: 12px; background: var(--surface-2); border-right: 1px solid var(--line);
+  min-height: 0;
+}
+.chat-card.sb-open .chat-sidebar{ display: flex; }
+.new-chat-btn{
+  border: 1px solid var(--line); background: var(--surface); color: var(--text);
+  border-radius: 12px; padding: 11px 14px; font-weight: 700; font-size: 14px; cursor: pointer;
+  text-align: left; font-family: 'Space Grotesk', sans-serif;
+}
+.new-chat-btn:hover{ border-color: var(--accent); color: var(--accent); }
+.chat-search{
+  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px;
+  padding: 9px 12px; font-size: 13px; font-family: 'Manrope', sans-serif; width: 100%;
+}
+.chat-search:focus{ outline: none; border-color: var(--accent); }
+.chat-list{ flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+.chat-group-label{
+  font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--text-dim); padding: 12px 8px 4px;
+}
+.chat-item{
+  display: flex; align-items: center; gap: 8px; padding: 9px 8px; border-radius: 10px;
+  cursor: pointer; font-size: 13.5px; color: var(--text);
+}
+.chat-item:hover{ background: var(--surface); }
+.chat-item.active{ background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent); }
+.chat-item .ci-ic{ font-size: 15px; flex-shrink: 0; }
+.chat-item .ci-title{ flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-item .ci-del{
+  background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 14px;
+  opacity: 0; padding: 2px 4px; border-radius: 6px;
+}
+.chat-item:hover .ci-del, .chat-item.active .ci-del{ opacity: 1; }
+.chat-item .ci-del:hover{ color: #dc2626; }
+.chat-empty{ font-size: 12.5px; color: var(--text-dim); padding: 14px 8px; line-height: 1.5; }
+.chat-card.expanded{ flex-direction: row; }
+[dir="rtl"] .chat-card{ flex-direction: row-reverse; }
+[dir="rtl"] .chat-sidebar{ border-right: none; border-left: 1px solid var(--line); }
+@media (max-width: 900px){
+  .chat-sidebar{ position: absolute; left: 0; top: 0; bottom: 0; z-index: 6; width: 82%; max-width: 310px; box-shadow: 0 0 60px rgba(0,0,0,.35); }
+  [dir="rtl"] .chat-sidebar{ left: auto; right: 0; }
+  .chat-item .ci-del{ opacity: 1; }
+}
+
+/* ===== Ovozli suhbat ===== */
+.composer button.img-attach-btn{ background: var(--bg); color: var(--text); padding: 0; }
+.voice-btn.active{ background: var(--accent) !important; color: #fff !important; border-color: var(--accent); animation: voice-pulse 1.2s ease-in-out infinite; }
+@keyframes voice-pulse{ 0%,100%{ box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 50%{ box-shadow: 0 0 0 9px transparent; } }
+.voice-status{
+  align-self: center; margin: 6px 0; padding: 6px 16px; border-radius: 999px; font-size: 13px; font-weight: 700;
+  background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
+}
