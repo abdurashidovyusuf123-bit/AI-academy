@@ -730,6 +730,7 @@ document.querySelector('.core').addEventListener('click', () => {
   if(currentSubject) orbitWrap.classList.toggle('orbit-collapsed');
 });
 
+const IS_MOBILE = () => window.matchMedia('(max-width: 720px)').matches;
 let currentSubject = null;
 let history = [];
 let currentChatId = null;
@@ -742,6 +743,8 @@ function selectSubject(id, chatId){
   document.querySelectorAll('.node').forEach(n => n.classList.remove('active'));
   document.getElementById('node-' + id).classList.add('active');
   orbitWrap.classList.add('orbit-collapsed');
+  document.body.classList.add('in-chat');
+  if(IS_MOBILE()) window.scrollTo(0,0);
 
   document.documentElement.style.setProperty('--accent', currentSubject.color);
   document.getElementById('core-label').textContent = subjectLabel(currentSubject);
@@ -760,7 +763,7 @@ function selectSubject(id, chatId){
   document.getElementById('image-attach-btn').disabled = false;
   document.getElementById('mic-btn').disabled = false;
   document.getElementById('voice-mode-btn').disabled = false;
-  input.focus();
+  if(!IS_MOBILE()) input.focus();
   renderCurriculum(currentSubject.id);
   loadChatHistory(id, chatId || null);
 }
@@ -1473,9 +1476,9 @@ async function startLesson(subjectId, lessonNumber, lessonTitle){
 
 
 // ---- Sozlamalar: Supabase va Formspree ma'lumotlarini shu yerga qo'ying ----
-const SUPABASE_URL = "https://emzlnmrxndafjwvxrscf.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVtemxubXJ4bmRhZmp3dnhyc2NmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODUwNjMxNzUsImV4cCI6MjEwMDYzOTE3NX0.PftpbC0kpnC2HtZ3K9gSKA7PKRC8C8aqf16UHyYneP8";
-const FORMSPREE_ENDPOINT = "https://formspree.io/f/mqerwwlw";
+const SUPABASE_URL = "YOUR_SUPABASE_URL";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+const FORMSPREE_ENDPOINT = "https://formspree.io/f/YOUR_FORM_ID";
 const ADMIN_EMAIL = "YOUR_ADMIN_EMAIL";
 const PAYME_MERCHANT_ID = "YOUR_PAYME_MERCHANT_ID";
 const CLICK_MERCHANT_ID = "YOUR_CLICK_MERCHANT_ID";
@@ -3318,3 +3321,35 @@ async function openAdminPanel(){
     console.error(err);
   }
 }
+
+
+/* ===== Mobil menyu va chatdan orqaga qaytish ===== */
+(function(){
+  const menuBtn = document.getElementById('mobile-menu-btn');
+  const nav = document.querySelector('.header-right');
+  if(menuBtn && nav){
+    menuBtn.addEventListener('click', e => { e.stopPropagation(); nav.classList.toggle('mobile-open'); });
+    nav.addEventListener('click', e => {
+      if(e.target.closest('.nav-link')) nav.classList.remove('mobile-open');
+    });
+    document.addEventListener('click', e => {
+      if(!e.target.closest('.header-right') && !e.target.closest('#mobile-menu-btn')) nav.classList.remove('mobile-open');
+    });
+  }
+  const back = document.getElementById('chat-back-btn');
+  if(back) back.addEventListener('click', () => {
+    voiceStopAll();
+    document.body.classList.remove('in-chat');
+    orbitWrap.classList.remove('orbit-collapsed');
+    window.scrollTo(0,0);
+  });
+  // Mobilda suhbat tanlansa yoki yangi suhbat bosilsa, panel yopilsin
+  const list = document.getElementById('chat-list');
+  const closeSb = () => { if(IS_MOBILE()) document.getElementById('chat-card').classList.remove('sb-open'); };
+  if(list) list.addEventListener('click', closeSb);
+  const nb = document.getElementById('new-chat-btn');
+  if(nb) nb.addEventListener('click', closeSb);
+  // Qorong'i fonni (panel tashqarisini) bossa panel yopiladi
+  const card = document.getElementById('chat-card');
+  if(card) card.addEventListener('click', e => { if(e.target === card) closeSb(); });
+})();
