@@ -2,7 +2,7 @@
 <html lang="uz">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>AI Academy — Learn Any Subject with an AI Tutor</title>
 <meta name="description" content="AI Academy: learn coding, math, physics, chemistry, biology, psychology, grammar, and history with a personal AI tutor. Free lessons, exams, and certificates.">
 <meta name="theme-color" content="#FAFAF9">
@@ -72,8 +72,9 @@
     <span class="nav-link" id="leaderboard-link">🏆</span>
     <span class="nav-link" id="progress-link" style="display:none;">📊</span>
     <span class="nav-link" id="contact-link">Aloqa</span>
-    <div id="auth-area"><button class="auth-btn" id="auth-open-btn">Kirish</button></div>
   </div>
+  <div id="auth-area"><button class="auth-btn" id="auth-open-btn">Kirish</button></div>
+  <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Menu">☰</button>
 </header>
 
 <div class="modal-overlay" id="auth-overlay">
@@ -308,6 +309,7 @@
       </aside>
       <div class="chat-main">
       <div class="chat-head">
+        <button class="expand-btn chat-back-btn" id="chat-back-btn" type="button" title="Back">←</button>
         <button class="expand-btn" id="sidebar-toggle-btn" type="button" title="Chats">☰</button>
         <div class="badge" id="chat-badge">✦</div>
         <div style="flex:1;">
