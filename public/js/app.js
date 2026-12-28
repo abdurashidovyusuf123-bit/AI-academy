@@ -1110,14 +1110,14 @@ function voiceStopAll(){
   voiceMode = false;
   stopRecognition();
   voiceSpeaking = false;
-  if('speechSynthesis' in window) speechSynthesis.cancel();
+  stopSpeech();
   updateVoiceUI();
 }
 
 function startListening(key, autoSend){
   if(!SpeechRec){ alert(t('voice_unsupported')); return; }
   stopRecognition();
-  if('speechSynthesis' in window) speechSynthesis.cancel();
+  stopSpeech();
   voiceSpeaking = false;
   voiceTargetKey = key;
   const tg = VOICE_TARGETS[key];
@@ -1160,34 +1160,138 @@ function startListening(key, autoSend){
   try{ rec.start(); }catch(err){ console.error(err); voiceListening = false; recognition = null; updateVoiceUI(); }
 }
 
-function speakText(text, onDone){
-  if(!('speechSynthesis' in window)){ onDone && onDone(); return; }
-  const clean = text.replace(/[*_`#>~|]/g, ' ').replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').trim();
-  if(!clean){ onDone && onDone(); return; }
-  const lang = VOICE_LANG[currentLang] || 'en-US';
-  const voices = speechSynthesis.getVoices();
-  const voice = voices.find(v => v.lang === lang) || voices.find(v => v.lang.toLowerCase().startsWith(lang.slice(0, 2)));
-  const chunks = clean.match(/[^.!?。！？]+[.!?。！？]*/g) || [clean];
-  const parts = [];
-  let cur = '';
-  chunks.forEach(c => { if((cur + c).length > 180){ if(cur) parts.push(cur); cur = c; } else cur += c; });
+/* ---------- Hissiyotli ovoz: bulutli Gemini TTS + zaxira (brauzer ovozi) ---------- */
+let ttsToken = 0, ttsAudio = null, ttsCloudDownUntil = 0;
+const ttsCache = new Map();   // bir xil gapni qayta so'ramaslik uchun
+
+function stopSpeech(){
+  ttsToken++;
+  if(ttsAudio){ try{ ttsAudio.pause(); }catch(e){} ttsAudio.onended = ttsAudio.onerror = null; ttsAudio = null; }
+  if('speechSynthesis' in window) speechSynthesis.cancel();
+}
+
+// Matnni gaplarga bo'lib, ~260 belgigacha bo'laklarga yig'adi (oqim silliq chiqishi uchun)
+function ttsSplit(clean, max){
+  const sents = clean.match(/[^.!?。！？…]+[.!?。！？…]*\s*/g) || [clean];
+  const parts = []; let cur = '';
+  sents.forEach(x => {
+    if(x.length > max){            // juda uzun gap: vergul bo'yicha bo'lamiz
+      if(cur){ parts.push(cur); cur = ''; }
+      (x.match(/[^,;:،、]+[,;:،、]*\s*/g) || [x]).forEach(y => {
+        if((cur + y).length > max){ if(cur) parts.push(cur); cur = y; } else cur += y;
+      });
+    } else if((cur + x).length > max){ if(cur) parts.push(cur); cur = x; }
+    else cur += x;
+  });
   if(cur) parts.push(cur);
+  return parts.map(x => x.trim()).filter(Boolean);
+}
+
+async function ttsFetch(text, persona){
+  const k = currentLang + '|' + persona + '|' + text;
+  if(ttsCache.has(k)) return ttsCache.get(k);
+  const r = await fetch('/api/tts', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ text, lang: currentLang, persona })
+  });
+  if(!r.ok) throw new Error('tts ' + r.status);
+  const j = await r.json();
+  if(!j.audio) throw new Error('no audio');
+  const bin = atob(j.audio), bytes = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes], {type: j.mime || 'audio/wav'}));
+  if(ttsCache.size > 40){ const f = ttsCache.keys().next().value; URL.revokeObjectURL(ttsCache.get(f)); ttsCache.delete(f); }
+  ttsCache.set(k, url);
+  return url;
+}
+
+function playUrl(url, token){
+  return new Promise((resolve, reject) => {
+    if(token !== ttsToken){ resolve(false); return; }
+    const au = new Audio(url); ttsAudio = au;
+    au.onended = () => resolve(true);
+    au.onerror = () => reject(new Error('play'));
+    au.play().catch(reject);
+  });
+}
+
+// Brauzer ovozlaridan eng yaxshisini tanlash (Neural/Natural/Google/Online ovozlar tabiiyroq)
+function bestVoice(lang){
+  const voices = speechSynthesis.getVoices();
+  const pre = lang.slice(0, 2).toLowerCase();
+  const cand = voices.filter(v => v.lang.toLowerCase().replace('_', '-').startsWith(pre));
+  if(!cand.length) return null;
+  const score = v => (/natural|neural|online/i.test(v.name) ? 6 : 0) + (/google|premium|enhanced|siri/i.test(v.name) ? 4 : 0)
+    + (v.lang.toLowerCase().replace('_', '-') === lang.toLowerCase() ? 2 : 0) + (v.localService ? 0 : 1);
+  return cand.sort((a, b) => score(b) - score(a))[0];
+}
+
+// Zaxira: brauzer ovozi, lekin gap oxiriga qarab ohang va tezlikni o'zgartiramiz (bir tekis emas)
+function speakBrowser(parts, token, persona, onFinish){
+  if(!('speechSynthesis' in window)){ onFinish(); return; }
+  const lang = VOICE_LANG[currentLang] || 'en-US';
+  const voice = bestVoice(lang);
   speechSynthesis.cancel();
-  voiceSpeaking = true; updateVoiceUI();
-  parts.forEach((part, idx) => {
-    const u = new SpeechSynthesisUtterance(part.trim());
+  const sents = [];
+  parts.forEach(pt => (pt.match(/[^.!?。！？…]+[.!?。！？…]*/g) || [pt]).forEach(x => { if(x.trim()) sents.push(x.trim()); }));
+  const base = persona === 'friend' ? 1.08 : 1.0;
+  sents.forEach((txt, idx) => {
+    const u = new SpeechSynthesisUtterance(txt.replace(/<[^>]+>/g, ''));
     u.lang = lang; if(voice) u.voice = voice;
-    if(idx === parts.length - 1){
-      u.onend = u.onerror = () => { voiceSpeaking = false; updateVoiceUI(); onDone && onDone(); };
-    }
+    const end = txt.slice(-1);
+    if(/[!！]/.test(end)){ u.pitch = base + .18; u.rate = 1.06; u.volume = 1; }
+    else if(/[?？]/.test(end)){ u.pitch = base + .1; u.rate = .98; }
+    else { u.pitch = base - (idx % 2 ? .02 : 0); u.rate = .96 + ((idx % 3) * .02); }
+    if(idx === sents.length - 1) u.onend = u.onerror = () => onFinish();
     speechSynthesis.speak(u);
   });
+}
+
+function speakText(text, onDone, persona){
+  persona = persona || 'tutor';
+  stopSpeech();
+  const token = ttsToken;
+  const cleanBase = text.replace(/[*_`#>~|]/g, ' ').replace(/\s+/g, ' ');
+  // kulgi belgilarini "<laugh>" ga aylantiramiz (bulutli ovoz haqiqatan kuladi), qolgan emojilarni olib tashlaymiz
+  const cloudText = cleanBase.replace(/[😂🤣😆]/gu, ' <laugh> ').replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').trim();
+  const plain = cleanBase.replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').trim();
+  if(!plain){ onDone && onDone(); return; }
+  voiceSpeaking = true; updateVoiceUI();
+  let finished = false;
+  const finish = () => { if(finished || token !== ttsToken) return; finished = true; voiceSpeaking = false; updateVoiceUI(); onDone && onDone(); };
+
+  const cloudParts = ttsSplit(cloudText, 260);
+  const plainParts = ttsSplit(plain, 200);
+  if(Date.now() < ttsCloudDownUntil){ speakBrowser(plainParts, token, persona, finish); return; }
+
+  (async () => {
+    let i = 0;
+    try{
+      let next = ttsFetch(cloudParts[0], persona);
+      for(; i < cloudParts.length; i++){
+        const url = await next;
+        if(token !== ttsToken) return;
+        next = i + 1 < cloudParts.length ? ttsFetch(cloudParts[i + 1], persona) : null;
+        if(next) next.catch(() => {});      // oldindan yuklab turamiz
+        await playUrl(url, token);
+        if(token !== ttsToken) return;
+      }
+      finish();
+    }catch(err){
+      console.warn('Bulutli ovoz ishlamadi, brauzer ovoziga o\'tildi:', err);
+      if(i === 0) ttsCloudDownUntil = Date.now() + 5 * 60 * 1000;   // 5 daqiqa urinib ko'rmaymiz
+      if(token !== ttsToken) return;
+      // qolgan qismni (xato bo'lgan bo'lakdan boshlab) brauzer ovozi bilan o'qiymiz
+      const rest = cloudParts.slice(i).join(' ').replace(/<[^>]+>/g, '');
+      speakBrowser(ttsSplit(rest, 200), token, persona, finish);
+    }
+  })();
 }
 
 function voiceOnReply(key, reply){
   if(!voiceMode || voiceTargetKey !== key) return;
   if(key === 'comp' && !companionOverlay.classList.contains('open')){ voiceStopAll(); return; }
-  speakText(reply, () => { if(voiceMode && voiceTargetKey === key) startListening(key, true); });
+  speakText(reply, () => { if(voiceMode && voiceTargetKey === key) startListening(key, true); }, key === 'comp' ? 'friend' : 'tutor');
 }
 
 Object.keys(VOICE_TARGETS).forEach(key => {
@@ -1476,9 +1580,9 @@ async function startLesson(subjectId, lessonNumber, lessonTitle){
 
 
 // ---- Sozlamalar: Supabase va Formspree ma'lumotlarini shu yerga qo'ying ----
-const SUPABASE_URL = "https://emzlnmrxndafjwvxrscf.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVtemxubXJ4bmRhZmp3dnhyc2NmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODUwNjMxNzUsImV4cCI6MjEwMDYzOTE3NX0.PftpbC0kpnC2HtZ3K9gSKA7PKRC8C8aqf16UHyYneP8";
-const FORMSPREE_ENDPOINT = "https://formspree.io/f/mqerwwlw";
+const SUPABASE_URL = "YOUR_SUPABASE_URL";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+const FORMSPREE_ENDPOINT = "https://formspree.io/f/YOUR_FORM_ID";
 const ADMIN_EMAIL = "YOUR_ADMIN_EMAIL";
 const PAYME_MERCHANT_ID = "YOUR_PAYME_MERCHANT_ID";
 const CLICK_MERCHANT_ID = "YOUR_CLICK_MERCHANT_ID";
@@ -2598,7 +2702,7 @@ let currentCompanionChatId = null;
 
 const companionOverlay = document.getElementById('companion-overlay');
 document.getElementById('companion-link').addEventListener('click', () => openCompanion());
-document.getElementById('companion-close-btn').addEventListener('click', () => companionOverlay.classList.remove('open'));
+document.getElementById('companion-close-btn').addEventListener('click', () => { companionOverlay.classList.remove('open'); try{ voiceStopAll(); }catch(e){} });
 companionOverlay.addEventListener('click', (e) => { if(e.target === companionOverlay) companionOverlay.classList.remove('open'); });
 
 async function openCompanion(){
@@ -3352,4 +3456,32 @@ async function openAdminPanel(){
   // Qorong'i fonni (panel tashqarisini) bossa panel yopiladi
   const card = document.getElementById('chat-card');
   if(card) card.addEventListener('click', e => { if(e.target === card) closeSb(); });
+})();
+
+
+/* ===== Telefonda oynalarni tepadan pastga surib yopish (swipe-down) ===== */
+(function(){
+  let card=null, sy=0, dy=0, ok=false;
+  const reset = () => { if(card){ card.style.transition='transform .2s ease'; card.style.transform=''; } };
+  document.addEventListener('touchstart', e => {
+    card = IS_MOBILE() ? e.target.closest('.modal-card') : null;
+    if(!card) return;
+    const top = e.touches[0].clientY - card.getBoundingClientRect().top;
+    ok = top < 110 && card.scrollTop <= 0 && !e.target.closest('input,textarea,select,button');
+    sy = e.touches[0].clientY; dy = 0;
+  }, {passive:true});
+  document.addEventListener('touchmove', e => {
+    if(!card || !ok) return;
+    dy = e.touches[0].clientY - sy;
+    if(dy > 0){ card.style.transition='none'; card.style.transform = 'translateY(' + dy + 'px)'; }
+  }, {passive:true});
+  document.addEventListener('touchend', () => {
+    if(!card || !ok){ card = null; return; }
+    const c = card; card = null;
+    if(dy > 110){
+      const btn = c.querySelector('.modal-close');
+      if(btn) btn.click(); else c.closest('.modal-overlay').classList.remove('open');
+      c.style.transition=''; c.style.transform='';
+    } else { c.style.transition='transform .2s ease'; c.style.transform=''; }
+  });
 })();
