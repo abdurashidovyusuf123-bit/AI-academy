@@ -23,6 +23,12 @@ function pcmToWav(pcm, rate = 24000) {
   return Buffer.concat([h, pcm]);
 }
 
+async function fetchT(url, opts, ms) {
+  const ctl = new AbortController();
+  const to = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ctl.signal }); } finally { clearTimeout(to); }
+}
+
 function findAudio(node) {
   if (!node || typeof node !== 'object') return null;
   if (node.type === 'audio' && typeof node.data === 'string') return node;
@@ -49,17 +55,20 @@ export default async function handler(req, res) {
   try {
     // 1) Yangi Interactions API
     const model = process.env.TTS_MODEL || 'gemini-3.8-flash-tts';
-    let r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        model,
-        input: [{ type: 'user_input', content: [{ type: 'text', text: clean, annotations: [{ type: 'speech_metadata', style }] }] }],
-        response_format: { type: 'audio' },
-        generation_config: { speech_config: [{ voice: p.voice }] }
-      })
-    });
-    if (r.ok) {
+    let r = null;
+    try {
+      r = await fetchT('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          model,
+          input: [{ type: 'user_input', content: [{ type: 'text', text: clean, annotations: [{ type: 'speech_metadata', style }] }] }],
+          response_format: { type: 'audio' },
+          generation_config: { speech_config: [{ voice: p.voice }] }
+        })
+      }, 7000);
+    } catch (e) { r = null; }   // kutish vaqti tugadi — zaxira modelga o'tamiz
+    if (r && r.ok) {
       const data = await r.json();
       const a = findAudio(data);
       if (a && a.data) {
@@ -72,7 +81,7 @@ export default async function handler(req, res) {
 
     // 2) Zaxira: eski generateContent TTS
     const old = process.env.TTS_FALLBACK_MODEL || 'gemini-2.5-flash-preview-tts';
-    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${old}:generateContent`, {
+    r = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${old}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
@@ -82,7 +91,7 @@ export default async function handler(req, res) {
           speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: p.voice } } }
         }
       })
-    });
+    }, 5000);
     if (!r.ok) return res.status(502).json({ error: 'TTS ishlamadi', status: r.status });
     const data = await r.json();
     const a = findAudio(data);
