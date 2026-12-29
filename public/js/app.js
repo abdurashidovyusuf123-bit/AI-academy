@@ -1123,41 +1123,61 @@ function startListening(key, autoSend){
   const tg = VOICE_TARGETS[key];
   const inp = tg.input();
   const base = inp.value.trim() ? inp.value.trim() + ' ' : '';
-  const rec = new SpeechRec();
-  rec.lang = VOICE_LANG[currentLang] || 'en-US';
-  rec.interimResults = true;
-  rec.continuous = false;
-  let finalText = '';
-  rec.onresult = (e) => {
-    let interim = '';
-    for(let i = e.resultIndex; i < e.results.length; i++){
-      const r = e.results[i];
-      if(r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
-    }
-    inp.value = base + finalText + interim;
+  // Gapirish tugaganini bildiruvchi jimlik: yuborish rejimida 2.8s, yozdirishda 12s
+  const SILENCE_MS = autoSend ? 2800 : 12000;
+  let transcript = '', carry = '', finishing = false, silenceTimer = null, restarts = 0, rec = null;
+
+  const finish = () => {                      // foydalanuvchi gapini tugatdi
+    if(finishing) return;
+    finishing = true; clearTimeout(silenceTimer);
+    try{ rec && rec.stop(); }catch(e){}
   };
-  rec.onerror = (e) => {
-    if(e.error === 'not-allowed' || e.error === 'service-not-allowed'){
-      voiceStopAll();
-      alert(t('voice_denied'));
-    }
-  };
-  rec.onend = () => {
-    if(recognition !== rec) return;
-    recognition = null; voiceListening = false;
-    const spoken = finalText.trim();
-    if(autoSend && voiceMode){
-      if(spoken){ voiceSilentTurns = 0; updateVoiceUI(); tg.send(); return; }
-      voiceSilentTurns++;
-      if(voiceSilentTurns >= 3){ voiceStopAll(); return; }
-      setTimeout(() => { if(voiceMode && voiceTargetKey === key) startListening(key, true); }, 300);
-    }
+  const armSilence = () => { clearTimeout(silenceTimer); silenceTimer = setTimeout(finish, SILENCE_MS); };
+
+  const begin = () => {
+    rec = new SpeechRec();
+    rec.lang = VOICE_LANG[currentLang] || 'en-US';
+    rec.interimResults = true;
+    rec.continuous = true;                    // pauzada uzilib qolmaydi
+    rec.onresult = (e) => {
+      let txt = '';
+      for(let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript;
+      transcript = (carry ? carry + ' ' : '') + txt;
+      inp.value = base + transcript;
+      armSilence();                           // har yangi so'zda kutishni qayta boshlaymiz
+    };
+    rec.onerror = (e) => {
+      if(e.error === 'not-allowed' || e.error === 'service-not-allowed'){
+        finishing = true; clearTimeout(silenceTimer);
+        voiceStopAll(); alert(t('voice_denied'));
+      }
+    };
+    rec.onend = () => {
+      if(recognition !== rec) return;
+      // Brauzer o'zi to'xtatsa-yu, foydalanuvchi hali tugatmagan bo'lsa — davom ettiramiz
+      if(!finishing && restarts < 6 && (voiceMode || voiceListening)){
+        restarts++;
+        try{ carry = transcript.trim(); begin(); return; }catch(err){}
+      }
+      clearTimeout(silenceTimer);
+      recognition = null; voiceListening = false;
+      const spoken = transcript.trim();
+      if(autoSend && voiceMode){
+        if(spoken){ voiceSilentTurns = 0; updateVoiceUI(); tg.send(); return; }
+        voiceSilentTurns++;
+        if(voiceSilentTurns >= 3){ voiceStopAll(); return; }
+        setTimeout(() => { if(voiceMode && voiceTargetKey === key) startListening(key, true); }, 300);
+      }
+      updateVoiceUI();
+    };
+    recognition = rec;
+    voiceListening = true;
     updateVoiceUI();
+    try{ rec.start(); }catch(err){ console.error(err); voiceListening = false; recognition = null; updateVoiceUI(); }
   };
-  recognition = rec;
-  voiceListening = true;
-  updateVoiceUI();
-  try{ rec.start(); }catch(err){ console.error(err); voiceListening = false; recognition = null; updateVoiceUI(); }
+  begin();
+  // Hech narsa aytilmasa ham (jimlik) ma'lum vaqtdan keyin yakunlanadi
+  silenceTimer = setTimeout(finish, autoSend ? 9000 : 15000);
 }
 
 /* ---------- Hissiyotli ovoz: bulutli Gemini TTS + zaxira (brauzer ovozi) ---------- */
@@ -1190,19 +1210,23 @@ function ttsSplit(clean, max){
 async function ttsFetch(text, persona){
   const k = currentLang + '|' + persona + '|' + text;
   if(ttsCache.has(k)) return ttsCache.get(k);
-  const r = await fetch('/api/tts', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ text, lang: currentLang, persona })
-  });
-  if(!r.ok) throw new Error('tts ' + r.status);
-  const j = await r.json();
-  if(!j.audio) throw new Error('no audio');
-  const bin = atob(j.audio), bytes = new Uint8Array(bin.length);
-  for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const url = URL.createObjectURL(new Blob([bytes], {type: j.mime || 'audio/wav'}));
-  if(ttsCache.size > 40){ const f = ttsCache.keys().next().value; URL.revokeObjectURL(ttsCache.get(f)); ttsCache.delete(f); }
-  ttsCache.set(k, url);
-  return url;
+  const ctl = new AbortController();
+  const to = setTimeout(() => ctl.abort(), 9000);       // 9 soniyadan oshsa kutmaymiz
+  try{
+    const r = await fetch('/api/tts', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, signal: ctl.signal,
+      body: JSON.stringify({ text, lang: currentLang, persona })
+    });
+    if(!r.ok) throw new Error('tts ' + r.status);
+    const j = await r.json();
+    if(!j.audio) throw new Error('no audio');
+    const bin = atob(j.audio), bytes = new Uint8Array(bin.length);
+    for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], {type: j.mime || 'audio/wav'}));
+    if(ttsCache.size > 40){ const f = ttsCache.keys().next().value; URL.revokeObjectURL(ttsCache.get(f)); ttsCache.delete(f); }
+    ttsCache.set(k, url);
+    return url;
+  } finally { clearTimeout(to); }
 }
 
 function playUrl(url, token){
@@ -1247,12 +1271,22 @@ function speakBrowser(parts, token, persona, onFinish){
   });
 }
 
+// Bitta bo'lakni brauzer ovozi bilan o'qiydi (bulutli ovoz bo'lak uchun ishlamasa)
+function speakBrowserOne(text, token, persona){
+  return new Promise(resolve => {
+    if(token !== ttsToken || !('speechSynthesis' in window)){ resolve(); return; }
+    let done = false;
+    const fin = () => { if(!done){ done = true; resolve(); } };
+    speakBrowser([text.replace(/<[^>]+>/g, '')], token, persona, fin);
+    setTimeout(fin, Math.min(30000, 2500 + text.length * 90));    // brauzerda ovoz yo'q bo'lsa qotib qolmaslik uchun
+  });
+}
+
 function speakText(text, onDone, persona){
   persona = persona || 'tutor';
   stopSpeech();
   const token = ttsToken;
   const cleanBase = text.replace(/[*_`#>~|]/g, ' ').replace(/\s+/g, ' ');
-  // kulgi belgilarini "<laugh>" ga aylantiramiz (bulutli ovoz haqiqatan kuladi), qolgan emojilarni olib tashlaymiz
   const cloudText = cleanBase.replace(/[😂🤣😆]/gu, ' <laugh> ').replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').trim();
   const plain = cleanBase.replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').trim();
   if(!plain){ onDone && onDone(); return; }
@@ -1260,31 +1294,39 @@ function speakText(text, onDone, persona){
   let finished = false;
   const finish = () => { if(finished || token !== ttsToken) return; finished = true; voiceSpeaking = false; updateVoiceUI(); onDone && onDone(); };
 
-  const cloudParts = ttsSplit(cloudText, 260);
-  const plainParts = ttsSplit(plain, 200);
-  if(Date.now() < ttsCloudDownUntil){ speakBrowser(plainParts, token, persona, finish); return; }
+  // Uzun javobni qisqartiramiz (~1100 belgi) va tez boshlash uchun birinchi gapni alohida bo'lak qilamiz
+  let spoken = cloudText;
+  if(spoken.length > 1100){ const cut = spoken.slice(0, 1100); const k = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? ')); spoken = k > 400 ? cut.slice(0, k + 1) : cut; }
+  const first = ttsSplit(spoken, 150);
+  let parts = first.length ? [first[0]] : [];
+  const rest = spoken.slice(first.length ? first[0].length : 0).trim();
+  if(rest) parts = parts.concat(ttsSplit(rest, 450));
+  if(!parts.length){ speakBrowser(ttsSplit(plain, 200), token, persona, finish); return; }
+
+  if(Date.now() < ttsCloudDownUntil){ speakBrowser(ttsSplit(plain, 200), token, persona, finish); return; }
 
   (async () => {
-    let i = 0;
-    try{
-      let next = ttsFetch(cloudParts[0], persona);
-      for(; i < cloudParts.length; i++){
-        const url = await next;
-        if(token !== ttsToken) return;
-        next = i + 1 < cloudParts.length ? ttsFetch(cloudParts[i + 1], persona) : null;
-        if(next) next.catch(() => {});      // oldindan yuklab turamiz
-        await playUrl(url, token);
-        if(token !== ttsToken) return;
-      }
-      finish();
-    }catch(err){
-      console.warn('Bulutli ovoz ishlamadi, brauzer ovoziga o\'tildi:', err);
-      if(i === 0) ttsCloudDownUntil = Date.now() + 5 * 60 * 1000;   // 5 daqiqa urinib ko'rmaymiz
+    // Hammasini bir vaqtda (ikkitadan) oldindan yuklaymiz — bo'laklar orasida pauza bo'lmaydi
+    const jobs = parts.map(() => null);
+    const startJob = (i) => { if(i < parts.length && !jobs[i]){ jobs[i] = ttsFetch(parts[i], persona).then(u => ({ok: true, u}), err => ({ok: false, err})); } };
+    startJob(0); startJob(1);
+    let fails = 0;
+    for(let i = 0; i < parts.length; i++){
+      const res = await jobs[i];
       if(token !== ttsToken) return;
-      // qolgan qismni (xato bo'lgan bo'lakdan boshlab) brauzer ovozi bilan o'qiymiz
-      const rest = cloudParts.slice(i).join(' ').replace(/<[^>]+>/g, '');
-      speakBrowser(ttsSplit(rest, 200), token, persona, finish);
+      startJob(i + 1); startJob(i + 2);
+      if(res.ok){
+        fails = 0;
+        try{ await playUrl(res.u, token); }catch(err){ await speakBrowserOne(parts[i], token, persona); }
+      } else {
+        console.warn('Bulutli ovoz bo\'lagi ishlamadi:', res.err);
+        fails++;
+        if(fails >= 2) ttsCloudDownUntil = Date.now() + 2 * 60 * 1000;
+        await speakBrowserOne(parts[i], token, persona);   // shu bo'lakni brauzer ovozi bilan o'qiymiz
+      }
+      if(token !== ttsToken) return;
     }
+    finish();
   })();
 }
 
@@ -1580,9 +1622,9 @@ async function startLesson(subjectId, lessonNumber, lessonTitle){
 
 
 // ---- Sozlamalar: Supabase va Formspree ma'lumotlarini shu yerga qo'ying ----
-const SUPABASE_URL = "https://emzlnmrxndafjwvxrscf.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVtemxubXJ4bmRhZmp3dnhyc2NmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODUwNjMxNzUsImV4cCI6MjEwMDYzOTE3NX0.PftpbC0kpnC2HtZ3K9gSKA7PKRC8C8aqf16UHyYneP8";
-const FORMSPREE_ENDPOINT = "https://formspree.io/f/mqerwwlw";
+const SUPABASE_URL = "YOUR_SUPABASE_URL";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+const FORMSPREE_ENDPOINT = "https://formspree.io/f/YOUR_FORM_ID";
 const ADMIN_EMAIL = "YOUR_ADMIN_EMAIL";
 const PAYME_MERCHANT_ID = "YOUR_PAYME_MERCHANT_ID";
 const CLICK_MERCHANT_ID = "YOUR_CLICK_MERCHANT_ID";
@@ -2280,7 +2322,11 @@ function applyLanguage(lang){
   document.getElementById('comp-weaknesses').placeholder = t('comp_weaknesses_ph');
   document.getElementById('comp-skills').placeholder = t('comp_skills_ph');
   document.getElementById('comp-onboard-save-btn').textContent = t('comp_onboard_save');
-  document.getElementById('comp-hub-title-el').textContent = t('comp_hub_title');
+  document.getElementById('comp-hub-title-el').textContent = t('comp_hub_title').replace(/^\p{Extended_Pictographic}\s*/u, '');
+  document.getElementById('comp-new-chat-label').textContent = t('chat_new');
+  document.getElementById('comp-search').placeholder = t('chat_search');
+  document.getElementById('comp-history-btn').title = t('chat_sidebar_toggle');
+  try{ paintCompList(); }catch(e){}
   document.getElementById('comp-hub-sub-el').textContent = t('comp_hub_sub');
   document.getElementById('comp-open-chat-btn').textContent = t('comp_chat_btn');
   document.getElementById('comp-open-xo-btn').textContent = t('comp_xo_btn');
@@ -2755,13 +2801,14 @@ function companionSystemPrompt(){
 
 function showCompanionHub(){
   document.getElementById('companion-hub').style.display = 'block';
-  document.getElementById('companion-chat-view').style.display = 'none';
   document.getElementById('companion-game-view').style.display = 'none';
+  showCompanionChatView();
+  renderCompSidebar();
+  if(companionHistory.length === 0) loadCompanionHistory();
 }
 
 document.getElementById('comp-open-chat-btn').addEventListener('click', async () => {
-  document.getElementById('companion-chat-view').style.display = 'block';
-  document.getElementById('companion-game-view').style.display = 'none';
+  showCompanionChatView();
   if(companionHistory.length === 0){
     await loadCompanionHistory();
   }
@@ -2814,55 +2861,98 @@ async function saveCompanionChat(){
       const { data, error } = await sb.from('companion_chats').insert({ user_id: currentUser.id, messages: companionHistory, title }).select('id').single();
       if(!error && data) currentCompanionChatId = data.id;
     }
+    renderCompSidebar();
   }catch(err){ console.error(err); }
+}
+
+let compChatCache = [];
+function closeCompSidebarMobile(){ if(window.innerWidth <= 900) document.getElementById('comp-card').classList.remove('sb-open'); }
+
+async function renderCompSidebar(){
+  const listEl = document.getElementById('comp-chat-list');
+  if(!listEl) return;
+  if(!sb || !currentUser){ listEl.innerHTML = '<div class="chat-empty">' + t('chat_signin_history') + '</div>'; return; }
+  try{
+    const { data, error } = await sb.from('companion_chats').select('id,title,updated_at').eq('user_id', currentUser.id).order('updated_at', { ascending: false }).limit(200);
+    if(!error) compChatCache = data || [];
+  }catch(err){ console.error(err); }
+  paintCompList();
+}
+
+function paintCompList(){
+  const listEl = document.getElementById('comp-chat-list');
+  if(!listEl) return;
+  const q = (document.getElementById('comp-search').value || '').trim().toLowerCase();
+  const items = compChatCache.filter(c => !q || (c.title || '').toLowerCase().includes(q));
+  if(!items.length){ listEl.innerHTML = '<div class="chat-empty">' + t('chat_empty') + '</div>'; return; }
+  listEl.innerHTML = '';
+  let last = null;
+  items.forEach(c => {
+    const g = chatGroupKey(c.updated_at);
+    if(g !== last){
+      const lab = document.createElement('div'); lab.className = 'chat-group-label'; lab.textContent = t(g);
+      listEl.appendChild(lab); last = g;
+    }
+    const row = document.createElement('div');
+    row.className = 'chat-item' + (c.id === currentCompanionChatId ? ' active' : '');
+    const ic = document.createElement('span'); ic.className = 'ci-ic'; ic.textContent = '🤗';
+    const ti = document.createElement('span'); ti.className = 'ci-title'; ti.textContent = c.title || 'Chat';
+    const del = document.createElement('button'); del.className = 'ci-del'; del.type = 'button'; del.textContent = '✕';
+    row.append(ic, ti, del);
+    row.addEventListener('click', () => { loadCompanionChatById(c.id); closeCompSidebarMobile(); });
+    del.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if(!confirm(t('chat_delete_confirm'))) return;
+      try{ await sb.from('companion_chats').delete().eq('id', c.id).eq('user_id', currentUser.id); }catch(err){ console.error(err); }
+      compChatCache = compChatCache.filter(x => x.id !== c.id);
+      if(c.id === currentCompanionChatId) startNewCompanionChat();
+      paintCompList();
+    });
+    listEl.appendChild(row);
+  });
 }
 
 function startNewCompanionChat(){
+  voiceStopAll();
   currentCompanionChatId = null;
   companionHistory = [];
   document.getElementById('comp-messages').innerHTML = '';
-  document.getElementById('comp-history-panel').style.display = 'none';
   showCompanionGreeting();
+  showCompanionChatView();
+  paintCompList();
+  closeCompSidebarMobile();
+}
+function showCompanionChatView(){
+  document.getElementById('companion-chat-view').style.display = 'block';
+  document.getElementById('companion-game-view').style.display = 'none';
+  document.querySelectorAll('#comp-modes .level-btn').forEach(b => b.classList.toggle('active', b.id === 'comp-open-chat-btn'));
 }
 document.getElementById('comp-new-chat-btn').addEventListener('click', startNewCompanionChat);
-
-async function toggleCompanionHistoryPanel(){
-  const panel = document.getElementById('comp-history-panel');
-  if(panel.style.display === 'block'){ panel.style.display = 'none'; return; }
-  if(!sb || !currentUser) return;
-  panel.innerHTML = '<div style="padding:12px; font-size:13px; color:var(--text-dim);">Yuklanmoqda...</div>';
-  panel.style.display = 'block';
-  try{
-    const { data, error } = await sb.from('companion_chats').select('id,title,updated_at').eq('user_id', currentUser.id).order('updated_at', { ascending: false });
-    if(error || !data || data.length === 0){
-      panel.innerHTML = '<div style="padding:12px; font-size:13px; color:var(--text-dim);">Hali suhbatlar yo\'q.</div>';
-      return;
-    }
-    panel.innerHTML = '';
-    data.forEach(chat => {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); cursor:pointer;';
-      const d = new Date(chat.updated_at);
-      row.innerHTML = `<div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px;">${(chat.title || 'Suhbat').replace(/</g,'&lt;')}</div><div style="font-size:11px; color:var(--text-dim); white-space:nowrap;">${d.toLocaleDateString()}</div>`;
-      row.addEventListener('click', () => loadCompanionChatById(chat.id));
-      panel.appendChild(row);
-    });
-  }catch(err){ console.error(err); }
-}
-document.getElementById('comp-history-btn').addEventListener('click', toggleCompanionHistoryPanel);
+document.getElementById('comp-search').addEventListener('input', paintCompList);
+document.getElementById('comp-history-btn').addEventListener('click', () => document.getElementById('comp-card').classList.toggle('sb-open'));
+document.getElementById('comp-back-btn').addEventListener('click', () => { companionOverlay.classList.remove('open'); try{ voiceStopAll(); }catch(e){} });
+document.getElementById('comp-card').addEventListener('click', e => { if(e.target.id === 'comp-card') closeCompSidebarMobile(); });
+document.getElementById('comp-modes').addEventListener('click', e => {
+  const btn = e.target.closest('.level-btn'); if(!btn) return;
+  document.querySelectorAll('#comp-modes .level-btn').forEach(b => b.classList.toggle('active', b === btn));
+  if(btn.id !== 'comp-open-chat-btn') voiceStopAll();
+});
+if(window.innerWidth <= 900) document.getElementById('comp-card').classList.remove('sb-open');
 
 async function loadCompanionChatById(id){
   if(!sb || !currentUser) return;
   try{
     const { data, error } = await sb.from('companion_chats').select('*').eq('id', id).eq('user_id', currentUser.id).maybeSingle();
     if(error || !data) return;
+    voiceStopAll();
     currentCompanionChatId = data.id;
     companionHistory = data.messages || [];
     const msgsEl = document.getElementById('comp-messages');
     msgsEl.innerHTML = '';
     if(companionHistory.length === 0){ showCompanionGreeting(); }
     else companionHistory.forEach(m => addCompanionMessage(m.role === 'assistant' ? 'assistant' : 'user', typeof m.content === 'string' ? m.content : ''));
-    document.getElementById('comp-history-panel').style.display = 'none';
+    showCompanionChatView();
+    paintCompList();
   }catch(err){ console.error(err); }
 }
 
@@ -3337,11 +3427,7 @@ document.getElementById('chat-expand-btn').addEventListener('click', () => {
   card.classList.toggle('expanded');
   document.getElementById('chat-expand-btn').textContent = card.classList.contains('expanded') ? '⤡' : '⤢';
 });
-document.getElementById('comp-expand-btn').addEventListener('click', () => {
-  const card = document.getElementById('companion-modal-card');
-  card.classList.toggle('expanded');
-  document.getElementById('comp-expand-btn').textContent = card.classList.contains('expanded') ? '⤡' : '⤢';
-});
+
 
 // ==================== Admin panel ====================
 const adminOverlay = document.getElementById('admin-overlay');
